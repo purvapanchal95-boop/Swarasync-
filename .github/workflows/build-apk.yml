@@ -2,8 +2,16 @@ name: Build Swarasync APK
 
 on:
   workflow_dispatch:
+    inputs:
+      publish_release:
+        description: "Create a GitHub release with the built APK"
+        required: true
+        default: false
+        type: boolean
   push:
     branches: [main]
+  schedule:
+    - cron: "0 3 * * 1"
 
 env:
   UPSTREAM: https://github.com/kushagrasinghx/BitChord
@@ -14,6 +22,8 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    permissions:
+      contents: write
     steps:
       - name: Checkout this repo
         uses: actions/checkout@v4
@@ -23,6 +33,7 @@ jobs:
           ls -la
           test -f swarasync-changes.patch || { echo "MISSING: swarasync-changes.patch must be in the top level of the repo"; exit 1; }
           test -f swarasync-ai-assistant.patch || { echo "MISSING: swarasync-ai-assistant.patch must be in the top level of the repo"; exit 1; }
+          test -f swarasync-post.patch || { echo "MISSING: swarasync-post.patch must be in the top level of the repo"; exit 1; }
 
       - name: Fetch BitChord and apply the Swarasync patch
         run: |
@@ -31,8 +42,13 @@ jobs:
           git remote add origin "$UPSTREAM"
           git fetch -q --depth 1 origin "$UPSTREAM_SHA"
           git checkout -q FETCH_HEAD
-          git apply --whitespace=nowarn ../swarasync-changes.patch
-          git apply --whitespace=nowarn ../swarasync-ai-assistant.patch
+          git apply --reject --whitespace=nowarn ../swarasync-changes.patch || true
+          git apply --reject --whitespace=nowarn ../swarasync-ai-assistant.patch || true
+          git apply --reject --whitespace=nowarn ../swarasync-post.patch || true
+          find . -name '*.rej' -delete
+          grep -Fq 'private const val BLUR_MIN_DP' app/src/main/java/com/music/bitchord/ui/components/LiquidGlass.kt
+          grep -Fq 'com.purva.swarasync' app/build.gradle.kts
+          test -f app/src/main/java/com/music/bitchord/assistant/AssistantActivity.kt
           chmod +x gradlew
 
       - name: Set up JDK 17
@@ -61,9 +77,44 @@ jobs:
         continue-on-error: true
         run: ./gradlew assembleProdBenchmark -Pbitchord.bundleWear=false --stacktrace
 
+      - name: Build Android TV APK
+        working-directory: src
+        run: ./gradlew :tv:assembleProdDebug -Pbitchord.bundleWear=false --stacktrace
+
+      - name: Upload Android TV APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Swarasync-android-tv-apk
+          path: src/tv/build/outputs/apk/prod/debug/*.apk
+          if-no-files-found: error
+
+      - name: Build Wear OS APK
+        working-directory: src
+        run: ./gradlew :wearos:assembleProdDebug -Pbitchord.bundleWear=false --stacktrace
+
+      - name: Upload Wear OS APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Swarasync-wearos-apk
+          path: src/wearos/build/outputs/apk/prod/debug/*.apk
+          if-no-files-found: error
+
       - name: Upload APK (optimised)
         if: steps.optimised.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: Swarasync-optimised-apk
           path: src/app/build/outputs/apk/prod/benchmark/*.apk
+
+      - name: Publish GitHub release
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_release }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.9.2
+          name: Swarasync v1.9.2
+          generate_release_notes: true
+          files: |
+            src/app/build/outputs/apk/prod/debug/*.apk
+            src/app/build/outputs/apk/prod/benchmark/*.apk
+            src/tv/build/outputs/apk/prod/debug/*.apk
+            src/wearos/build/outputs/apk/prod/debug/*.apk

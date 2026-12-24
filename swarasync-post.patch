@@ -1,0 +1,142 @@
+﻿diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+index dbf52e58..90b9202a 100644
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -71,10 +71,10 @@ val betaSuffix = rootProject.extra["bitchordBetaSuffix"] as String
+ android {
+     namespace = "com.music.bitchord"
+     // InnerTubeX's AAR requires compiling against 37; targetSdk (runtime behaviour) stays 36.
+-    compileSdk = 37
++    compileSdk = 36
+
+     defaultConfig {
+-        applicationId = "com.music.bitchord"
++        applicationId = "com.purva.swarasync"
+         // 26 keeps reach wide; real-time blur (RenderEffect) kicks in on API 31+,
+         // Haze falls back to a translucent scrim below that.
+         minSdk = 26
+@@ -100,7 +100,7 @@ android {
+         // Which release assets are this app's: the phone and TV APKs ship in
+         // the same GitHub release, told apart by file name. See
+         // AppUpdateChecker.apkAssetUrl.
+-        buildConfigField("String", "UPDATE_APK_PREFIX", "\"BitChord-\"")
++        buildConfigField("String", "UPDATE_APK_PREFIX", "\"Swarasync-\"")
+     }
+
+     splits {
+@@ -132,8 +132,8 @@ android {
+     productFlavors {
+         create("dev") {
+             dimension = "env"
+-            applicationId = "com.dev.bitchord"
+-            resValue("string", "app_name", "BitChord Dev")
++            applicationId = "com.dev.swarasync"
++            resValue("string", "app_name", "Swarasync Dev")
+         }
+         create("prod") {
+             dimension = "env"
+@@ -484,7 +484,7 @@ val verifyDevInstall = tasks.register("verifyDevInstall") {
+             logger.lifecycle("verifyDevInstall: compiling com.dev.bitchord on $serial")
+             ProcessBuilder(
+                 adbPath, "-s", serial, "shell", "cmd", "package", "compile",
+-                "-m", "verify", "-f", "com.dev.bitchord",
++                "-m", "verify", "-f", "com.dev.swarasync",
+             ).inheritIO().start().waitFor()
+         }
+     }
+@@ -518,7 +518,7 @@ abstract class BundleWearApk : DefaultTask() {
+         out.mkdirs()
+         val apk = apks.asFileTree.matching { include("*.apk") }.files.singleOrNull()
+             ?: throw GradleException("Expected exactly one watch APK in ${apks.files}")
+-        val target = out.resolve("BitChordWear.apk")
++        val target = out.resolve("SwarasyncWear.apk")
+         apk.copyTo(target, overwrite = true)
+         val digest = MessageDigest.getInstance("SHA-256")
+         target.inputStream().use { input ->
+@@ -529,7 +529,7 @@ abstract class BundleWearApk : DefaultTask() {
+                 digest.update(buffer, 0, read)
+             }
+         }
+-        out.resolve("BitChordWear.sha256").writeText(digest.digest().joinToString("") { "%02x".format(it) })
++        out.resolve("SwarasyncWear.sha256").writeText(digest.digest().joinToString("") { "%02x".format(it) })
+     }
+ }
+
+diff --git a/app/src/main/java/com/music/bitchord/MainActivity.kt b/app/src/main/java/com/music/bitchord/MainActivity.kt
+index 7d5caa1c..14786624 100644
+--- a/app/src/main/java/com/music/bitchord/MainActivity.kt
++++ b/app/src/main/java/com/music/bitchord/MainActivity.kt
+@@ -408,9 +408,16 @@ class MainActivity : AppCompatActivity() {
+             val iosOverscrollFactory = rememberIosOverscrollFactory()
+             val performanceRefreshRate by AppSettings.performanceRefreshRate.collectAsStateWithLifecycle()
+             val composeView = LocalView.current
++            var showOpening by rememberSaveable { mutableStateOf(true) }
+             LaunchedEffect(highPerformance, performanceRefreshRate, composeView) {
+                 applyPerformanceMode(highPerformance, performanceRefreshRate, composeView)
+             }
++            LaunchedEffect(showOpening) {
++                if (showOpening) {
++                    delay(900)
++                    showOpening = false
++                }
++            }
+             val darkTheme = when (theme) {
+                 ThemeMode.SYSTEM -> isSystemInDarkTheme()
+                 ThemeMode.LIGHT -> false
+@@ -450,13 +457,34 @@ class MainActivity : AppCompatActivity() {
+                 // longer exists and a page squeezed to a sliver to pay for it.
+                 // A measured constraint cannot be stale — it is the very width
+                 // the split is about to be laid out in.
+-                BoxWithConstraints(Modifier.fillMaxSize()) {
+-                    BitChordApp(
+-                        darkTheme = darkTheme,
+-                        windowWidth = maxWidth,
+-                        windowHeight = maxHeight,
+-                        appBackdrop = appBackdrop,
+-                    )
++                Box(Modifier.fillMaxSize()) {
++                    BoxWithConstraints(Modifier.fillMaxSize()) {
++                        BitChordApp(
++                            darkTheme = darkTheme,
++                            windowWidth = maxWidth,
++                            windowHeight = maxHeight,
++                            appBackdrop = appBackdrop,
++                        )
++                    }
++                    AnimatedVisibility(
++                        visible = showOpening,
++                        enter = fadeIn(tween(180)),
++                        exit = fadeOut(tween(420)),
++                    ) {
++                        Box(
++                            modifier = Modifier
++                                .fillMaxSize()
++                                .background(windowBackground),
++                            contentAlignment = Alignment.Center,
++                        ) {
++                            Text(
++                                text = "S",
++                                style = MaterialTheme.typography.displayLarge,
++                                color = MaterialTheme.colorScheme.primary,
++                                textAlign = TextAlign.Center,
++                            )
++                        }
++                    }
+                 }
+                 }
+             }
+diff --git a/build.gradle.kts b/build.gradle.kts
+index 0ab62ff3..d6fef872 100644
+--- a/build.gradle.kts
++++ b/build.gradle.kts
+@@ -41,8 +41,8 @@ buildscript {
+  * No "v" in the name — the in-app updater reads it as a number; the "v" is the
+  * release tag's alone.
+  */
+-extra["bitchordVersionCode"] = 39
+-extra["bitchordVersionName"] = "1.9.1"
++extra["bitchordVersionCode"] = 40
++extra["bitchordVersionName"] = "1.9.2"
+
+ /*
+  * Bump this by hand before cutting each sideloaded test build ("beta2",

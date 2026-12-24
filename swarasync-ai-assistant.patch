@@ -18,10 +18,10 @@ index de96189..82bffa3 100644
  </manifest>
 diff --git a/app/src/main/java/com/music/bitchord/assistant/AssistantActivity.kt b/app/src/main/java/com/music/bitchord/assistant/AssistantActivity.kt
 new file mode 100644
-index 0000000..194aba6
+index 0000000..625199e
 --- /dev/null
 +++ b/app/src/main/java/com/music/bitchord/assistant/AssistantActivity.kt
-@@ -0,0 +1,326 @@
+@@ -0,0 +1,348 @@
 +package com.music.bitchord.assistant
 +
 +import android.content.ActivityNotFoundException
@@ -63,6 +63,7 @@ index 0000000..194aba6
 +import androidx.compose.material3.Icon
 +import androidx.compose.material3.IconButton
 +import androidx.compose.material3.MaterialTheme
++import androidx.compose.material3.OutlinedButton
 +import androidx.compose.material3.OutlinedTextField
 +import androidx.compose.material3.Surface
 +import androidx.compose.material3.Text
@@ -129,7 +130,8 @@ index 0000000..194aba6
 +    val scope = rememberCoroutineScope()
 +    val listState = rememberLazyListState()
 +
-+    var savedKey by remember { mutableStateOf(AssistantStore.apiKey(context)) }
++    fun activeKey() = AssistantStore.key(context, AssistantStore.provider(context))
++    var savedKey by remember { mutableStateOf(activeKey()) }
 +    var showSetup by remember { mutableStateOf(savedKey.isBlank()) }
 +    var input by remember { mutableStateOf("") }
 +
@@ -167,9 +169,8 @@ index 0000000..194aba6
 +
 +        if (showSetup) {
 +            SetupPanel(
-+                hasKey = savedKey.isNotBlank(),
 +                onSaved = {
-+                    savedKey = AssistantStore.apiKey(context)
++                    savedKey = activeKey()
 +                    showSetup = savedKey.isBlank()
 +                },
 +            )
@@ -272,18 +273,38 @@ index 0000000..194aba6
 +}
 +
 +@Composable
-+private fun SetupPanel(hasKey: Boolean, onSaved: () -> Unit) {
++private fun SetupPanel(onSaved: () -> Unit) {
 +    val context = LocalContext.current
++    var provider by remember { mutableStateOf(AssistantStore.provider(context)) }
 +    var key by remember { mutableStateOf("") }
-+    var model by remember { mutableStateOf(AssistantStore.model(context)) }
++    var model by remember(provider) { mutableStateOf(AssistantStore.model(context, provider)) }
++    val hasKey = AssistantStore.key(context, provider).isNotBlank()
 +    Column(
 +        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
 +        verticalArrangement = Arrangement.spacedBy(8.dp),
 +    ) {
-+        Text("Connect your Anthropic account", style = MaterialTheme.typography.titleMedium)
++        Text("Choose your AI service", style = MaterialTheme.typography.titleMedium)
++        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
++            AssistantProvider.entries.forEach { p ->
++                val pick = {
++                    provider = p
++                    key = ""
++                }
++                if (provider == p) {
++                    Button(onClick = pick) { Text(p.label) }
++                } else {
++                    OutlinedButton(onClick = pick) { Text(p.label) }
++                }
++            }
++        }
++        val hint = if (provider == AssistantProvider.GEMINI) {
++            "Free: sign in at aistudio.google.com, tap Get API key, and paste it here. " +
++                "The free tier has daily and per-minute limits."
++        } else {
++            "Paste an API key from platform.claude.com. Usage is billed to your Anthropic account."
++        }
 +        Text(
-+            "Paste an API key from console.anthropic.com. It is stored only on this device, " +
-+                "and usage is billed to your Anthropic account.",
++            "$hint The key is stored only on this device.",
 +            color = MaterialTheme.colorScheme.onSurfaceVariant,
 +            style = MaterialTheme.typography.bodySmall,
 +        )
@@ -304,14 +325,15 @@ index 0000000..194aba6
 +        )
 +        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
 +            Button(onClick = {
-+                if (key.isNotBlank()) AssistantStore.setApiKey(context, key)
-+                AssistantStore.setModel(context, model)
++                AssistantStore.setProvider(context, provider)
++                if (key.isNotBlank()) AssistantStore.setKey(context, provider, key)
++                AssistantStore.setModel(context, provider, model)
 +                key = ""
 +                onSaved()
 +            }) { Text("Save") }
 +            if (hasKey) {
 +                TextButton(onClick = {
-+                    AssistantStore.setApiKey(context, "")
++                    AssistantStore.setKey(context, provider, "")
 +                    onSaved()
 +                }) { Text("Remove key") }
 +            }
@@ -350,14 +372,15 @@ index 0000000..194aba6
 +}
 diff --git a/app/src/main/java/com/music/bitchord/assistant/AssistantClient.kt b/app/src/main/java/com/music/bitchord/assistant/AssistantClient.kt
 new file mode 100644
-index 0000000..19c5b75
+index 0000000..175e8c3
 --- /dev/null
 +++ b/app/src/main/java/com/music/bitchord/assistant/AssistantClient.kt
-@@ -0,0 +1,72 @@
+@@ -0,0 +1,113 @@
 +package com.music.bitchord.assistant
 +
 +import java.net.HttpURLConnection
 +import java.net.URL
++import java.net.URLEncoder
 +import kotlinx.coroutines.Dispatchers
 +import kotlinx.coroutines.withContext
 +import kotlinx.serialization.json.Json
@@ -367,44 +390,78 @@ index 0000000..19c5b75
 +import kotlinx.serialization.json.jsonObject
 +import kotlinx.serialization.json.jsonPrimitive
 +import kotlinx.serialization.json.put
++import kotlinx.serialization.json.putJsonArray
++import kotlinx.serialization.json.putJsonObject
 +
 +internal class AssistantException(message: String) : Exception(message)
 +
-+/** A minimal client for the Anthropic Messages API, with no extra dependencies. */
++/** Minimal clients for the Anthropic and Gemini REST APIs, with no extra dependencies. */
 +internal object AssistantClient {
-+    private const val ENDPOINT = "https://api.anthropic.com/v1/messages"
++    private const val CLAUDE_ENDPOINT = "https://api.anthropic.com/v1/messages"
++    private const val GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models/"
 +    private val json = Json { ignoreUnknownKeys = true }
 +
-+    suspend fun complete(
++    suspend fun completeClaude(
 +        apiKey: String,
 +        model: String,
 +        system: String,
 +        messages: List<JsonObject>,
 +        tools: JsonArray,
++    ): Result<JsonObject> {
++        val body = buildJsonObject {
++            put("model", model)
++            put("max_tokens", 1024)
++            put("system", system)
++            put("tools", tools)
++            put("messages", JsonArray(messages))
++        }.toString()
++        return post(
++            CLAUDE_ENDPOINT,
++            body,
++            mapOf("x-api-key" to apiKey, "anthropic-version" to "2023-06-01"),
++            AssistantProvider.CLAUDE,
++        )
++    }
++
++    suspend fun completeGemini(
++        apiKey: String,
++        model: String,
++        system: String,
++        contents: List<JsonObject>,
++        tools: JsonArray,
++    ): Result<JsonObject> {
++        val body = buildJsonObject {
++            putJsonObject("systemInstruction") {
++                putJsonArray("parts") { add(buildJsonObject { put("text", system) }) }
++            }
++            put("contents", JsonArray(contents))
++            put("tools", tools)
++        }.toString()
++        val url = GEMINI_BASE + URLEncoder.encode(model, "UTF-8") + ":generateContent"
++        return post(url, body, mapOf("x-goog-api-key" to apiKey), AssistantProvider.GEMINI)
++    }
++
++    private suspend fun post(
++        url: String,
++        body: String,
++        headers: Map<String, String>,
++        provider: AssistantProvider,
 +    ): Result<JsonObject> = withContext(Dispatchers.IO) {
 +        runCatching {
-+            val body = buildJsonObject {
-+                put("model", model)
-+                put("max_tokens", 1024)
-+                put("system", system)
-+                put("tools", tools)
-+                put("messages", JsonArray(messages))
-+            }.toString()
-+            val conn = (URL(ENDPOINT).openConnection() as HttpURLConnection).apply {
++            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
 +                requestMethod = "POST"
 +                connectTimeout = 15_000
 +                readTimeout = 60_000
 +                doOutput = true
 +                setRequestProperty("content-type", "application/json")
-+                setRequestProperty("x-api-key", apiKey)
-+                setRequestProperty("anthropic-version", "2023-06-01")
++                headers.forEach { (k, v) -> setRequestProperty(k, v) }
 +            }
 +            try {
 +                conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
 +                val code = conn.responseCode
 +                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
 +                val text = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
-+                if (code !in 200..299) throw AssistantException(describe(code, text))
++                if (code !in 200..299) throw AssistantException(describe(provider, code, text))
 +                json.parseToJsonElement(text).jsonObject
 +            } finally {
 +                conn.disconnect()
@@ -412,64 +469,94 @@ index 0000000..19c5b75
 +        }
 +    }
 +
-+    private fun describe(code: Int, body: String): String {
++    private fun describe(provider: AssistantProvider, code: Int, body: String): String {
 +        val detail = runCatching {
 +            json.parseToJsonElement(body).jsonObject["error"]?.jsonObject
 +                ?.get("message")?.jsonPrimitive?.content
 +        }.getOrNull()
++        val name = if (provider == AssistantProvider.GEMINI) "Gemini" else "Claude"
 +        return when (code) {
++            400 -> if (detail?.contains("API key", ignoreCase = true) == true) {
++                "That API key was rejected. Check it in the assistant settings."
++            } else {
++                detail ?: "The request was rejected ($code)."
++            }
 +            401 -> "That API key was rejected. Check it in the assistant settings."
-+            403 -> "This key isn't allowed to use that model."
++            403 -> "This key isn't allowed to use that model ($name)."
 +            404 -> "That model name wasn't found. Check the model in the assistant settings."
-+            429 -> "Rate limit or credit limit reached. Try again in a moment."
-+            else -> detail ?: "The AI service returned an error ($code)."
++            429 -> "Rate limit reached for $name. Wait a minute and try again."
++            else -> detail ?: "$name returned an error ($code)."
 +        }
 +    }
 +}
 diff --git a/app/src/main/java/com/music/bitchord/assistant/AssistantStore.kt b/app/src/main/java/com/music/bitchord/assistant/AssistantStore.kt
 new file mode 100644
-index 0000000..d892878
+index 0000000..0ac9a17
 --- /dev/null
 +++ b/app/src/main/java/com/music/bitchord/assistant/AssistantStore.kt
-@@ -0,0 +1,32 @@
+@@ -0,0 +1,56 @@
 +package com.music.bitchord.assistant
 +
 +import android.content.Context
 +import com.music.bitchord.auth.EncryptedPrefs
 +
++/** The AI services the assistant can talk to. */
++internal enum class AssistantProvider(
++    val id: String,
++    val label: String,
++    val defaultModel: String,
++) {
++    GEMINI("gemini", "Gemini (free tier)", "gemini-flash-latest"),
++    CLAUDE("claude", "Claude", "claude-sonnet-5-5"),
++    ;
++
++    companion object {
++        fun fromId(id: String?): AssistantProvider = entries.firstOrNull { it.id == id } ?: GEMINI
++    }
++}
++
 +/**
-+ * Where the assistant keeps the user's own Anthropic API key.
++ * Where the assistant keeps the user's own API keys.
 + *
-+ * The key is typed in by the user and stored on this device only, in the same
++ * Keys are typed in by the user and stored on this device only, in the same
 + * encrypted store the app uses for its account credentials. Nothing is bundled
 + * in the APK, because a key shipped inside an app can be extracted by anyone.
 + */
 +internal object AssistantStore {
-+    const val DEFAULT_MODEL = "claude-sonnet-5-5"
-+
 +    private fun prefs(context: Context) =
 +        EncryptedPrefs.open(context, "swarasync_ai_enc", "swarasync_ai_plain")
 +
-+    fun apiKey(context: Context): String =
-+        prefs(context).getString("api_key", "").orEmpty()
++    fun provider(context: Context): AssistantProvider =
++        AssistantProvider.fromId(prefs(context).getString("provider", null))
 +
-+    fun setApiKey(context: Context, key: String) {
-+        prefs(context).edit().putString("api_key", key.trim()).apply()
++    fun setProvider(context: Context, provider: AssistantProvider) {
++        prefs(context).edit().putString("provider", provider.id).apply()
 +    }
 +
-+    fun model(context: Context): String =
-+        prefs(context).getString("model", DEFAULT_MODEL).orEmpty().ifBlank { DEFAULT_MODEL }
++    // The Claude key kept its original name so an earlier install keeps working.
++    private fun keyName(p: AssistantProvider) = if (p == AssistantProvider.CLAUDE) "api_key" else "${p.id}_key"
++    private fun modelName(p: AssistantProvider) = if (p == AssistantProvider.CLAUDE) "model" else "${p.id}_model"
 +
-+    fun setModel(context: Context, model: String) {
-+        prefs(context).edit().putString("model", model.trim()).apply()
++    fun key(context: Context, p: AssistantProvider): String =
++        prefs(context).getString(keyName(p), "").orEmpty()
++
++    fun setKey(context: Context, p: AssistantProvider, key: String) {
++        prefs(context).edit().putString(keyName(p), key.trim()).apply()
++    }
++
++    fun model(context: Context, p: AssistantProvider): String =
++        prefs(context).getString(modelName(p), p.defaultModel).orEmpty().ifBlank { p.defaultModel }
++
++    fun setModel(context: Context, p: AssistantProvider, model: String) {
++        prefs(context).edit().putString(modelName(p), model.trim()).apply()
 +    }
 +}
 diff --git a/app/src/main/java/com/music/bitchord/assistant/AssistantViewModel.kt b/app/src/main/java/com/music/bitchord/assistant/AssistantViewModel.kt
 new file mode 100644
-index 0000000..0168526
+index 0000000..fe68fb9
 --- /dev/null
 +++ b/app/src/main/java/com/music/bitchord/assistant/AssistantViewModel.kt
-@@ -0,0 +1,322 @@
+@@ -0,0 +1,428 @@
 +package com.music.bitchord.assistant
 +
 +import android.app.Application
@@ -530,10 +617,12 @@ index 0000000..0168526
 +
 +    private val history = mutableListOf<JsonObject>()
 +    private var job: Job? = null
++    private var historyProvider: AssistantProvider? = null
 +
 +    fun clear() {
 +        job?.cancel()
 +        history.clear()
++        historyProvider = null
 +        items.clear()
 +        busy = false
 +    }
@@ -542,21 +631,39 @@ index 0000000..0168526
 +        val prompt = text.trim()
 +        if (prompt.isEmpty() || busy) return
 +        val context = getApplication<Application>()
-+        val key = AssistantStore.apiKey(context)
++        val provider = AssistantStore.provider(context)
++        val key = AssistantStore.key(context, provider)
 +        if (key.isBlank()) {
 +            items += Item(false, "Add your API key first (tap the gear).", isError = true)
 +            return
 +        }
-+        items += Item(true, prompt)
-+        history += buildJsonObject {
-+            put("role", "user")
-+            put("content", prompt)
++        // A conversation is stored in one service's format, so switching starts afresh.
++        if (historyProvider != provider) {
++            history.clear()
++            historyProvider = provider
 +        }
-+        trimHistory()
++        items += Item(true, prompt)
++        history += if (provider == AssistantProvider.GEMINI) {
++            buildJsonObject {
++                put("role", "user")
++                putJsonArray("parts") { add(buildJsonObject { put("text", prompt) }) }
++            }
++        } else {
++            buildJsonObject {
++                put("role", "user")
++                put("content", prompt)
++            }
++        }
++        trimHistory(provider)
 +        busy = true
 +        job = viewModelScope.launch {
 +            try {
-+                converse(key, AssistantStore.model(context), controller)
++                val model = AssistantStore.model(context, provider)
++                if (provider == AssistantProvider.GEMINI) {
++                    converseGemini(key, model, controller)
++                } else {
++                    converse(key, model, controller)
++                }
 +            } catch (e: CancellationException) {
 +                throw e
 +            } catch (e: Exception) {
@@ -568,11 +675,15 @@ index 0000000..0168526
 +    }
 +
 +    /** Keeps the request small, never cutting between a tool call and its result. */
-+    private fun trimHistory() {
++    private fun trimHistory(provider: AssistantProvider) {
 +        while (history.size > 40) {
 +            val next = (1 until history.size).firstOrNull { i ->
 +                val m = history[i]
-+                m["role"]?.jsonPrimitive?.contentOrNull == "user" && m["content"] is JsonPrimitive
++                m["role"]?.jsonPrimitive?.contentOrNull == "user" && when (provider) {
++                    AssistantProvider.GEMINI ->
++                        (m["parts"] as? JsonArray)?.firstOrNull()?.jsonObject?.containsKey("text") == true
++                    AssistantProvider.CLAUDE -> m["content"] is JsonPrimitive
++                }
 +            } ?: break
 +            repeat(next) { history.removeAt(0) }
 +        }
@@ -582,7 +693,7 @@ index 0000000..0168526
 +        val shown = mutableListOf<Song>()
 +        var finalText = ""
 +        repeat(6) {
-+            val response = AssistantClient.complete(key, model, SYSTEM_PROMPT, history, TOOLS).getOrThrow()
++            val response = AssistantClient.completeClaude(key, model, SYSTEM_PROMPT, history, TOOLS).getOrThrow()
 +            val content = response["content"]?.jsonArray ?: JsonArray(emptyList())
 +            history += buildJsonObject {
 +                put("role", "assistant")
@@ -619,6 +730,63 @@ index 0000000..0168526
 +            history += buildJsonObject {
 +                put("role", "user")
 +                put("content", results)
++            }
++        }
++        items += Item(false, finalText.ifBlank { "Done." }, shown.distinctBy { it.videoId })
++    }
++
++    private suspend fun converseGemini(key: String, model: String, controller: MediaController?) {
++        val shown = mutableListOf<Song>()
++        var finalText = ""
++        repeat(6) {
++            val response = AssistantClient.completeGemini(key, model, SYSTEM_PROMPT, history, GEMINI_TOOLS).getOrThrow()
++            val candidate = response["candidates"]?.jsonArray?.firstOrNull()?.jsonObject
++            val parts = candidate?.get("content")?.jsonObject?.get("parts")?.jsonArray
++            if (parts == null || parts.isEmpty()) {
++                val reason = candidate?.get("finishReason")?.jsonPrimitive?.contentOrNull
++                items += Item(
++                    false,
++                    "Gemini gave no answer" + (reason?.let { " ($it)" } ?: "") + ". Try rephrasing.",
++                    isError = true,
++                )
++                return
++            }
++            // Kept exactly as returned: Gemini 3 models require their thought signatures back.
++            history += buildJsonObject {
++                put("role", "model")
++                put("parts", parts)
++            }
++            val partObjects = parts.map { it.jsonObject }
++            val texts = partObjects.filter { it["thought"]?.jsonPrimitive?.contentOrNull != "true" }
++                .mapNotNull { it["text"]?.jsonPrimitive?.contentOrNull }
++            if (texts.isNotEmpty()) finalText = texts.joinToString("\n").trim()
++            val calls = partObjects.mapNotNull { it["functionCall"] as? JsonObject }
++            if (calls.isEmpty()) {
++                items += Item(false, finalText.ifBlank { "Done." }, shown.distinctBy { it.videoId })
++                return
++            }
++            val results = buildJsonArray {
++                for (call in calls) {
++                    val name = call["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
++                    val args = call["args"] as? JsonObject ?: JsonObject(emptyMap())
++                    val output = try {
++                        runTool(name, args, controller, shown)
++                    } catch (e: CancellationException) {
++                        throw e
++                    } catch (e: Exception) {
++                        "Error: ${e.message}"
++                    }
++                    add(buildJsonObject {
++                        putJsonObject("functionResponse") {
++                            put("name", name)
++                            putJsonObject("response") { put("result", output) }
++                        }
++                    })
++                }
++            }
++            history += buildJsonObject {
++                put("role", "user")
++                put("parts", results)
 +            }
 +        }
 +        items += Item(false, finalText.ifBlank { "Done." }, shown.distinctBy { it.videoId })
@@ -789,6 +957,31 @@ index 0000000..0168526
 +                putJsonObject("minutes") { put("type", "integer") }
 +            })
 +            add(tool("get_now_playing", "Get the current song and queue size."))
++        }
++
++        /** The same tools in Gemini's format; a tool with no parameters omits the schema. */
++        private val GEMINI_TOOLS: JsonArray = buildJsonArray {
++            add(buildJsonObject {
++                putJsonArray("functionDeclarations") {
++                    for (entry in TOOLS) {
++                        val t = entry.jsonObject
++                        val schema = t["input_schema"]!!.jsonObject
++                        val props = schema["properties"]!!.jsonObject
++                        add(buildJsonObject {
++                            put("name", t["name"]!!)
++                            put("description", t["description"]!!)
++                            if (props.isNotEmpty()) {
++                                putJsonObject("parameters") {
++                                    put("type", "object")
++                                    put("properties", props)
++                                    val required = schema["required"]?.jsonArray
++                                    if (required != null && required.isNotEmpty()) put("required", required)
++                                }
++                            }
++                        })
++                    }
++                }
++            })
 +        }
 +    }
 +}
