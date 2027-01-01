@@ -16,6 +16,16 @@ Open [Releases](https://github.com/purvapanchal95-boop/swarasync-/releases/lates
 download `Swarasync-v….apk` (the one without `_arm64` or similar in its name) and install it.
 Later versions are offered inside the app.
 
+| Device | File |
+|---|---|
+| Phone (Android 8 or newer) | `Swarasync-v….apk` |
+| Older or low-end 32-bit phone | `Swarasync-v…_armeabi-v7a.apk` (smaller) |
+| Android TV | `SwarasyncTV-v….apk` |
+| Wear OS 3 or newer watch | `SwarasyncWear-v….apk` |
+
+The watch app is a remote and companion for the phone app. Phones with about 4 GB of memory or less,
+or older than Android 12, start with the heavier visual effects turned off.
+
 ## Free AI assistant
 Go to **Settings > AI Assistant**, choose **Gemini (free tier)** and paste a key from
 [aistudio.google.com](https://aistudio.google.com). The free tier has daily and per-minute limits.

@@ -112,21 +112,28 @@ jobs:
       - name: Build the signed APKs
         if: steps.upstream.outputs.build == 'true'
         working-directory: src
-        run: ./gradlew :app:assembleProdRelease -Pbitchord.bundleWear=false --stacktrace
+        run: ./gradlew :app:assembleProdRelease :tv:assembleProdRelease :wearos:assembleProdRelease --stacktrace
 
       - name: Name the APKs
         if: steps.upstream.outputs.build == 'true'
         run: |
           mkdir out
-          for f in src/app/build/outputs/apk/prod/release/app-prod-*-release.apk; do
-            abi=$(basename "$f" -release.apk); abi=${abi#app-prod-}
-            if [ "$abi" = universal ]; then
-              cp "$f" "out/Swarasync-v$VERSION.apk"
-            else
-              cp "$f" "out/Swarasync-v${VERSION}_$abi.apk"
-            fi
-          done
-          test -f "out/Swarasync-v$VERSION.apk"
+          # Copies one app's APKs to out/<Name>-v<version>[_<abi>].apk
+          name_apks() {
+            for f in src/$1/build/outputs/apk/prod/release/*.apk; do
+              case "$f" in
+                *arm64-v8a*) suffix=_arm64-v8a ;;
+                *armeabi-v7a*) suffix=_armeabi-v7a ;;
+                *x86_64*) suffix=_x86_64 ;;
+                *) suffix= ;;
+              esac
+              cp "$f" "out/$2-v$VERSION$suffix.apk"
+            done
+            test -f "out/$2-v$VERSION.apk"
+          }
+          name_apks app Swarasync
+          name_apks tv SwarasyncTV
+          name_apks wearos SwarasyncWear
 
       - name: Publish the release
         if: steps.upstream.outputs.build == 'true'
